@@ -5,7 +5,15 @@
 import { pointAt, SAMPLE_STEP, type Path, type Point } from "./geometry";
 
 export type GalleryFile = { file: string; aspect: number; isLandscape: boolean };
-export type Rect = Point & { w: number; h: number };
+export type Rect = Point & {
+  w: number;
+  h: number;
+  /** Where the image sits on its line: the path and the distance along it, in px. */
+  on?: { path: Path; t: number };
+};
+
+/** A point on a line, remembering where along it. */
+const at = (path: Path, t: number) => ({ ...pointAt(path, t), on: { path, t } });
 /** Position of each image of the pool on one shape; null = not used on that shape. */
 export type Layout = (Rect | null)[];
 
@@ -112,13 +120,13 @@ function runMiddles(flags: boolean[]): number[] {
 // A corner, or the first path through a crossing, pins one image exactly on that point,
 // which keeps the geometry crisp. Images then flow along the runs between those points.
 function buildSpans(paths: Path[]) {
-  const pins: Point[] = [];
+  const pins: (Point & Pick<Rect, "on">)[] = [];
   const runs: Run[] = [];
 
   paths.forEach((path, index) => {
     const pinned = [...findCorners(path), ...findCrossings(path, paths.slice(index + 1))];
     const passed = findCrossings(path, paths.slice(0, index));
-    pinned.forEach((t) => pins.push(pointAt(path, t)));
+    pinned.forEach((t) => pins.push(at(path, t)));
 
     const breaks = [...pinned, ...passed].sort((a, b) => a - b);
     let start = 0;
@@ -180,7 +188,7 @@ function walkRun(run: Run, boxes: { w: number; h: number }[], gap: number, place
   for (const box of boxes) {
     t = nextClearSpot(run.path, t, run.end, box, gap, [placed, rects]);
     if (t === null) return null;
-    rects.push({ ...pointAt(run.path, t), ...box });
+    rects.push({ ...at(run.path, t), ...box });
   }
   return rects;
 }
@@ -260,7 +268,7 @@ function buildLayout(
       const spot = nextClearSpot(run.path, t, run.end, box, gap, [placed, rects]);
       if (spot === null) break;
       t = spot;
-      const rect = { ...pointAt(run.path, t), ...box };
+      const rect = { ...at(run.path, t), ...box };
       commit(index, rect, wantLandscape);
       rects.push(rect);
       chosen.push(index);

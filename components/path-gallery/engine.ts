@@ -4,11 +4,11 @@
  * Ported from khazaaen-sousa/index.html.
  */
 import { GALLERY_CONFIG, IMAGE_DIR, LAYOUT, SHAPES } from "./config";
+import { drifted, driftDistance, type Pose } from "./drift";
 import { lerp, parseShape, toScreenPaths } from "./geometry";
 import { GALLERY_IMAGES } from "./images";
 import { buildLayouts, type GalleryFile, type Layout, type Rect, type ShapeInput } from "./layout";
 
-type Pose = Rect & { alpha?: number };
 type Pictured = GalleryFile & { bitmap: HTMLImageElement | null };
 
 export type GalleryEngine = {
@@ -71,11 +71,15 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
   let originY = 0;
   let extentBelow = 0; // in reference px
   let shapeIndex = 0; // the shape on screen, or the one being moved to
-  let fromPoses: (Pose | null)[] = []; // where images start the current transition
+  // Where the current transition starts: the previous shape's layout, still gliding, or the
+  // poses images were frozen at if a transition was interrupted.
+  let fromLayout: Layout | null = null;
+  let fromPoses: (Pose | null)[] = [];
+  // The glide never stops, not even during transitions, so images never come to a rest.
+  let driftElapsed = 0;
   let phase: "hold" | "transition" = "hold";
   let phaseElapsed = 0;
   let lastFrame = 0;
-  let needsDraw = true;
   let quoteWidth = 0;
   let raf = 0;
   let destroyed = false;
@@ -96,7 +100,6 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
     canvas.height = Math.round(viewHeight * dpr);
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, canvas.width / 2, originY * dpr);
     ctx.imageSmoothingQuality = "high";
-    needsDraw = true;
     rewrapQuote();
   }
 
@@ -133,8 +136,10 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
   // An image's position at this point of the transition. An image only one of the two
   // shapes uses stays where it is and fades.
   function poseOf(i: number, progress: number): Pose | null {
-    const start = fromPoses[i],
-      end = layouts[shapeIndex][i];
+    // Both ends keep gliding, so the blend starts and ends at the glide's own speed.
+    const d = glide();
+    const start = fromLayout ? drifted(fromLayout[i], d, LAYOUT.imageSize) : fromPoses[i],
+      end = drifted(layouts[shapeIndex][i], d, LAYOUT.imageSize);
     if (!start && !end) return null;
     const a: Pose = start || { ...end!, alpha: 0 };
     const b: Pose = end || { ...start!, alpha: 0 };
@@ -149,7 +154,18 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
     };
   }
 
-  function draw(progress: number) {
+  // How far every image has glided along its line since the page started.
+  function glide() {
+    return reducedMotion ? 0 : driftDistance(driftElapsed, GALLERY_CONFIG.driftSpeed, GALLERY_CONFIG.driftEase);
+  }
+
+  // Where an image is now: moving between shapes, or gliding on the current one.
+  function currentPose(i: number): Pose | null {
+    if (phase === "transition") return poseOf(i, phaseElapsed / transitionDuration());
+    return drifted(layouts[shapeIndex][i], glide(), LAYOUT.imageSize);
+  }
+
+  function draw() {
     // Multiply needs an opaque backdrop to act on, so the background is painted here too.
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
@@ -165,7 +181,7 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
     const grow = Math.max(1, LAYOUT.minImageSize / (LAYOUT.imageSize * scale));
 
     pool.forEach((image, i) => {
-      const pose = image.bitmap && poseOf(i, progress);
+      const pose = image.bitmap && currentPose(i);
       if (!pose || pose.alpha! <= 0) return;
       const w = pose.w * grow,
         h = pose.h * grow;
@@ -224,16 +240,15 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
   /* ---------- timeline ---------- */
 
   // Starts the next transition from wherever the images are now, even mid-transition.
-  function freezePoses() {
-    if (phase === "transition") {
-      const progress = phaseElapsed / transitionDuration();
-      fromPoses = pool.map((_, i) => poseOf(i, progress));
-    }
-  }
-
   function goTo(index: number) {
     if (index === shapeIndex || !layouts.length) return;
-    freezePoses();
+    if (phase === "hold") {
+      fromLayout = layouts[shapeIndex];
+    } else {
+      // Interrupted mid-transition: start from wherever the images are right now.
+      fromPoses = pool.map((_, i) => currentPose(i));
+      fromLayout = null;
+    }
     shapeIndex = index;
     phase = "transition";
     phaseElapsed = 0;
@@ -243,29 +258,23 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
 
   function frame(now: number) {
     // Time only advances while the tab is visible, so a background tab never skips a shape.
-    phaseElapsed += Math.min(now - lastFrame, 100);
+    const step = Math.min(now - lastFrame, 100);
+    phaseElapsed += step;
+    driftElapsed += step;
     lastFrame = now;
 
     if (autoplay && phase === "hold" && phaseElapsed >= GALLERY_CONFIG.holdMs) {
       goTo((shapeIndex + 1) % SHAPES.length);
     }
 
-    if (phase === "transition") {
-      if (phaseElapsed >= transitionDuration()) {
-        fromPoses = layouts[shapeIndex];
-        phase = "hold";
-        phaseElapsed = 0;
-        needsDraw = true;
-        showQuote();
-      } else {
-        draw(phaseElapsed / transitionDuration());
-      }
+    if (phase === "transition" && phaseElapsed >= transitionDuration()) {
+      phase = "hold";
+      phaseElapsed = 0;
+      showQuote();
     }
 
-    if (needsDraw) {
-      draw(0);
-      needsDraw = false;
-    }
+    // Something always moves (a transition or the glide), so every frame is drawn.
+    draw();
     raf = requestAnimationFrame(frame);
   }
 
@@ -309,14 +318,12 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
       return { paths: toScreenPaths(raw, zoom), height: raw.height * zoom, quote: measureQuote(SHAPES[i].quote) };
     });
     layouts = buildLayouts(shapes, pool, files, LAYOUT);
-    fromPoses = layouts[0];
     extentBelow = Math.max(0, ...layouts.flat().map((r) => (r ? r.y + r.h / 2 : 0))) + LAYOUT.imageSize / 2;
     updateHeight();
 
     await Promise.all(files.map(loadImage));
     if (destroyed) return;
 
-    needsDraw = true;
     canvas.dataset.ready = "";
     showQuote();
     lastFrame = performance.now();

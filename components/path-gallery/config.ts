@@ -4,6 +4,8 @@ export const GALLERY_CONFIG = {
   transitionMs: 4500, // total length of a transition
   moveShare: 0.72, // each image moves for this share of the transition...
   rippleRadius: 1400, // ...starting later the further from the centre (px at zoom 1)
+  driftSpeed: 8, // while a shape rests, images glide along its lines at this speed (px/s at the reference width)
+  driftEase: 0.8, // seconds the glide takes to get up to speed when the page opens; it never stops after
   seed: 7, // changes which image lands where
   background: "#896a47",
 };
