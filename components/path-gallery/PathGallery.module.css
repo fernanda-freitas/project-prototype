@@ -1,0 +1,116 @@
+/* At least one screen; the engine extends it down to the bottom of the tallest shape, so the
+   page scrolls down to see it all. The top and the sides are clipped, never scrolled. */
+.stage {
+  position: relative;
+  width: 100%;
+  height: max(100svh, var(--gallery-height, 0px));
+  overflow: clip;
+  background: var(--gallery-background);
+}
+
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  opacity: 0;
+  transition: opacity 1.4s ease;
+}
+.canvas[data-ready] {
+  opacity: 1;
+}
+
+.quote {
+  position: absolute;
+  /* The middle of the first screen, not of the stage; the engine centres the shapes here. */
+  top: 50svh;
+  left: 50%;
+  width: 100%;
+  /* Scales with the shapes (--gallery-scale, set by the engine), like everything else. */
+  /* Follows the font size, so lines break the same way at every size. */
+  max-width: 8.75em; /* 280px at 32px */
+  margin: 0;
+  transform: translate(-50%, -50%);
+  font-family: var(--font-mona), system-ui, sans-serif;
+  font-weight: 500;
+  /* Scales with the shapes (--gallery-scale, set by the engine), down to 16px. */
+  font-size: max(16px, calc(32px * var(--gallery-scale, 1)));
+  text-transform: uppercase;
+  line-height: 1;
+  text-align: center;
+  text-wrap: balance;
+  color: #111;
+  opacity: 0;
+  transition: opacity 0.7s ease;
+}
+.quote[data-visible] {
+  opacity: 1;
+  transition: none;
+}
+
+/* Each line fades in and rises in turn. */
+.quote [data-line] {
+  --line-duration: 1s;
+  --line-stagger: 0.2s;
+  --line-rise: 10px;
+  display: block;
+  white-space: nowrap;
+  animation: quote-line-in var(--line-duration) ease-out both;
+  animation-delay: calc(var(--line-index) * var(--line-stagger));
+}
+.quote[data-settled] [data-line] {
+  animation: none;
+}
+
+@keyframes quote-line-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--line-rise));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quote [data-line] {
+    --line-stagger: 0s;
+    --line-rise: 0px;
+  }
+}
+
+/* Temporary shape switch, bottom right. */
+.toggle {
+  position: fixed;
+  z-index: 10;
+  right: 24px;
+  bottom: 24px;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: #111;
+}
+.toggle button {
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  font: 500 12px/1 var(--font-mona), system-ui, sans-serif;
+  cursor: pointer;
+  transition:
+    background-color 0.3s ease,
+    color 0.3s ease;
+}
+.toggle button:hover {
+  background: #3a3a3a;
+}
+.toggle button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.toggle button[aria-pressed="true"] {
+  background: #fff;
+  color: #111;
+}

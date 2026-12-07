@@ -1,8 +1,9 @@
+import { PathGallery } from "@/components/path-gallery/PathGallery";
 
 export default function Home() {
   return (
-    <main className="flex flex-col justify-between m-auto p-10">
-
+    <main>
+      <PathGallery />
     </main>
   );
 }
