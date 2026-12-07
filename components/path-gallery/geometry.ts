@@ -1,7 +1,7 @@
 /*
- * Geometry: SVG file → lines → evenly sampled screen paths.
- * Ported from khazaaen-sousa/index.html. `parseShape` needs the DOM (it measures elements
- * in the page); everything else is pure.
+ * Geometry: SVG source → lines → evenly sampled screen paths.
+ * Ported from khazaaen-sousa/index.html. Pure (no DOM), so it runs at build time in
+ * scripts/gallery-shapes.mjs as well as in the browser.
  */
 
 export type Point = { x: number; y: number };
@@ -15,10 +15,6 @@ export type Path = { points: Point[]; length: number; closed: boolean };
 
 export const SAMPLE_STEP = 4;
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-const LINE_ELEMENTS = "path, line, polyline, polygon, rect, circle, ellipse";
-const NOT_DRAWN = "defs, clipPath, mask, symbol, pattern";
-
 const OUTLINE_MAX_WIDTH = 24; // outlined strokes thinner than this, in SVG units, count as lines
 const OUTLINE_MIN_PIECE = 30; // smaller pieces are the joints an outline adds between segments
 const OUTLINE_JOIN = 20; // pieces whose ends are this close belong to the same line
@@ -28,39 +24,38 @@ export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 /**
  * Reads a shape's size and lines from SVG source. Lines can be plain strokes or outlined
  * strokes (Figma's "Outline stroke"); other filled areas, such as a background, are ignored.
+ * Supports <path> elements without transforms, which is what Figma exports.
  */
-export function parseShape(svgText: string, name: string): RawShape {
-  const source = new DOMParser().parseFromString(svgText, "image/svg+xml").documentElement;
-  if (source.nodeName !== "svg") throw new Error(`${name} could not be read`);
+export function readShape(svgText: string, name: string): RawShape {
+  const root = svgText.match(/<svg\b[^>]*>/)?.[0];
+  if (!root) throw new Error(`${name} could not be read`);
+  const unsupported = svgText.match(/<(g|use|circle|rect|ellipse|line|polyline|polygon)\b|\btransform=/);
+  if (unsupported) {
+    throw new Error(`${name}: "${unsupported[0]}" is not supported. Export the lines as plain paths (e.g. flatten in Figma).`);
+  }
 
-  const viewBox = (source.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+  const attr = (tag: string, key: string) => tag.match(new RegExp(`\\s${key}="([^"]*)"`))?.[1];
+  const viewBox = (attr(root, "viewBox") || "").trim().split(/[\s,]+/).map(Number);
   const hasViewBox = viewBox.length === 4 && viewBox.every(Number.isFinite);
   const shape: RawShape = {
     originX: hasViewBox ? viewBox[0] : 0,
     originY: hasViewBox ? viewBox[1] : 0,
-    width: hasViewBox ? viewBox[2] : parseFloat(source.getAttribute("width") ?? "0"),
-    height: hasViewBox ? viewBox[3] : parseFloat(source.getAttribute("height") ?? "0"),
+    width: hasViewBox ? viewBox[2] : parseFloat(attr(root, "width") ?? "0"),
+    height: hasViewBox ? viewBox[3] : parseFloat(attr(root, "height") ?? "0"),
     lines: [],
   };
 
-  // Lengths, styles and transforms can only be measured on elements that are in the page.
-  const holder = document.createElementNS(SVG_NS, "svg");
-  holder.setAttribute("aria-hidden", "true");
-  holder.style.cssText = "position:fixed;width:1px;height:1px;visibility:hidden";
-  const stroke = source.getAttribute("stroke");
-  if (stroke) holder.setAttribute("stroke", stroke);
-  holder.append(...[...source.childNodes].map((node) => document.importNode(node, true)));
-  document.body.append(holder);
-
-  try {
-    for (const el of holder.querySelectorAll<SVGGeometryElement>(LINE_ELEMENTS)) {
-      if (el.closest(NOT_DRAWN)) continue;
-      const style = getComputedStyle(el);
-      if (style.stroke !== "none") shape.lines.push({ points: elementPoints(el), closed: isClosed(el) });
-      else if (style.fill !== "none") shape.lines.push(...traceOutline(el));
+  // Stroke and fill inherit from the root; SVG's default fill is black.
+  const rootStroke = attr(root, "stroke") ?? "none";
+  const rootFill = attr(root, "fill") ?? "black";
+  for (const tag of svgText.match(/<path\b[^>]*>/g) ?? []) {
+    const d = attr(tag, "d");
+    if (!d) continue;
+    if ((attr(tag, "stroke") ?? rootStroke) !== "none") {
+      for (const sub of subpaths(d)) shape.lines.push({ points: sub.points, closed: sub.closed });
+    } else if ((attr(tag, "fill") ?? rootFill) !== "none") {
+      shape.lines.push(...traceOutline(d));
     }
-  } finally {
-    holder.remove();
   }
   if (!shape.lines.length) throw new Error(`${name} has no lines to follow`);
   return shape;
@@ -80,58 +75,147 @@ export function pointAt(path: Path, t: number): Point {
   return { x: lerp(a.x, b.x, position - i), y: lerp(a.y, b.y, position - i) };
 }
 
-/* ---------- internals ---------- */
+/* ---------- path data: parsing and measuring ---------- */
 
-function svgPoint(matrix: DOMMatrix, p: Point): Point {
-  return { x: matrix.a * p.x + matrix.c * p.y + matrix.e, y: matrix.b * p.x + matrix.d * p.y + matrix.f };
+type Subpath = { points: Point[]; closed: boolean };
+
+const TOKEN = /[MmLlHhVvCcSsQqTtZzAa]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g;
+const CURVE_STEP = 1; // curves are flattened into segments about this long, in SVG units
+
+/** Path data as polylines, one per subpath, in absolute coordinates. */
+function subpaths(d: string): Subpath[] {
+  const tokens = d.match(TOKEN) ?? [];
+  const out: Subpath[] = [];
+  let i = 0;
+  let cmd = "";
+  let cur: Point = { x: 0, y: 0 };
+  let start: Point = cur;
+  let ctrl: Point | null = null; // last control point, for S and T
+  let sub: Subpath | null = null;
+  const num = () => Number(tokens[i++]);
+  const isNum = () => i < tokens.length && !/^[A-Za-z]$/.test(tokens[i]);
+
+  const lineTo = (p: Point) => {
+    sub!.points.push(p);
+    cur = p;
+  };
+  const curveTo = (pts: Point[]) => {
+    const polygon = [cur, ...pts].reduce((sum, p, k, arr) => (k ? sum + Math.hypot(p.x - arr[k - 1].x, p.y - arr[k - 1].y) : 0), 0);
+    const steps = Math.max(8, Math.ceil(polygon / CURVE_STEP));
+    const p0 = cur;
+    for (let k = 1; k <= steps; k++) {
+      const t = k / steps,
+        u = 1 - t;
+      sub!.points.push(
+        pts.length === 3
+          ? {
+              x: u * u * u * p0.x + 3 * u * u * t * pts[0].x + 3 * u * t * t * pts[1].x + t * t * t * pts[2].x,
+              y: u * u * u * p0.y + 3 * u * u * t * pts[0].y + 3 * u * t * t * pts[1].y + t * t * t * pts[2].y,
+            }
+          : {
+              x: u * u * p0.x + 2 * u * t * pts[0].x + t * t * pts[1].x,
+              y: u * u * p0.y + 2 * u * t * pts[0].y + t * t * pts[1].y,
+            },
+      );
+    }
+    cur = pts[pts.length - 1];
+  };
+
+  while (i < tokens.length) {
+    if (!isNum()) cmd = tokens[i++];
+    const rel = cmd === cmd.toLowerCase();
+    const P = (x: number, y: number): Point => (rel ? { x: cur.x + x, y: cur.y + y } : { x, y });
+    const C = cmd.toUpperCase();
+    if (C === "M") {
+      const p = P(num(), num());
+      sub = { points: [p], closed: false };
+      out.push(sub);
+      cur = start = p;
+      cmd = rel ? "l" : "L"; // numbers after a moveto are linetos
+      ctrl = null;
+    } else if (C === "Z") {
+      if (sub && (cur.x !== start.x || cur.y !== start.y)) lineTo(start);
+      if (sub) sub.closed = true;
+      cur = start;
+      sub = null;
+      ctrl = null;
+    } else {
+      if (!sub) {
+        sub = { points: [cur], closed: false };
+        out.push(sub);
+      }
+      if (C === "L") {
+        lineTo(P(num(), num()));
+        ctrl = null;
+      } else if (C === "H") {
+        const x = num();
+        lineTo({ x: rel ? cur.x + x : x, y: cur.y });
+        ctrl = null;
+      } else if (C === "V") {
+        const y = num();
+        lineTo({ x: cur.x, y: rel ? cur.y + y : y });
+        ctrl = null;
+      } else if (C === "C") {
+        const pts = [P(num(), num()), P(num(), num()), P(num(), num())];
+        ctrl = pts[1];
+        curveTo(pts);
+      } else if (C === "S") {
+        const first: Point = ctrl ? { x: 2 * cur.x - ctrl.x, y: 2 * cur.y - ctrl.y } : cur;
+        const pts: Point[] = [first, P(num(), num()), P(num(), num())];
+        ctrl = pts[1];
+        curveTo(pts);
+      } else if (C === "Q") {
+        const pts = [P(num(), num()), P(num(), num())];
+        ctrl = pts[0];
+        curveTo(pts);
+      } else if (C === "T") {
+        const c: Point = ctrl ? { x: 2 * cur.x - ctrl.x, y: 2 * cur.y - ctrl.y } : cur;
+        const pts = [c, P(num(), num())];
+        ctrl = c;
+        curveTo(pts);
+      } else {
+        throw new Error(`Path command "${cmd}" is not supported`);
+      }
+    }
+  }
+  return out.filter((s) => s.points.length > 1);
 }
 
-function isClosed(el: Element) {
-  return ["rect", "circle", "ellipse", "polygon"].includes(el.localName) || /z\s*$/i.test(el.getAttribute("d") || "");
+/** Length of a polyline and the point at any distance along it. */
+function measure(points: Point[]) {
+  const dist = [0];
+  for (let k = 1; k < points.length; k++) {
+    dist.push(dist[k - 1] + Math.hypot(points[k].x - points[k - 1].x, points[k].y - points[k - 1].y));
+  }
+  const length = dist.at(-1)!;
+  const at = (s: number): Point => {
+    s = Math.min(length, Math.max(0, s));
+    let lo = 1,
+      hi = dist.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (dist[mid] < s) lo = mid + 1;
+      else hi = mid;
+    }
+    const span = dist[lo] - dist[lo - 1] || 1;
+    const f = (s - dist[lo - 1]) / span;
+    return { x: lerp(points[lo - 1].x, points[lo].x, f), y: lerp(points[lo - 1].y, points[lo].y, f) };
+  };
+  return { length, at };
 }
 
-// Points along a stroked element, in the SVG's own coordinates.
-function elementPoints(el: SVGGeometryElement): Point[] {
-  const length = el.getTotalLength();
-  const matrix = el.getCTM()!;
-  const count = Math.max(2, Math.ceil(length / 2));
-  return Array.from({ length: count + 1 }, (_, i) => svgPoint(matrix, el.getPointAtLength((length * i) / count)));
-}
-
-// Splits path data into subpaths, each starting with an absolute moveto.
-const RELATIVE_MOVE =
-  /^\s*m[\s,]*([-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?)[\s,]*([-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?)/;
-function subpaths(d: string): string[] {
-  const parts = d.split(/(?=[Mm])/).filter((part) => part.trim());
-  const probe = document.createElementNS(SVG_NS, "path");
-  return parts.map((part, i) => {
-    const move = i > 0 && part.match(RELATIVE_MOVE);
-    if (!move) return part;
-    probe.setAttribute("d", parts.slice(0, i).join(""));
-    const from = probe.getPointAtLength(probe.getTotalLength());
-    const rest = part.slice(move[0].length);
-    // Numbers straight after a relative moveto are relative linetos.
-    const lineto = /^[\s,]*[-+.\d]/.test(rest) ? " l" : "";
-    return `M${from.x + Number(move[1])} ${from.y + Number(move[2])}${lineto}${rest}`;
-  });
-}
+/* ---------- outlines ---------- */
 
 // Recovers the lines from an outlined stroke. An outline is either a thin ribbon per
 // segment (Figma) or an outer and inner contour (most other tools); a filled area that
 // is neither, like a background, gives nothing.
-function traceOutline(el: SVGGeometryElement): Line[] {
-  const d = el.getAttribute("d");
-  if (!d) return [];
-  const matrix = el.getCTM()!;
-  const probe = document.createElementNS(SVG_NS, "path");
+function traceOutline(d: string): Line[] {
   const ribbons: Point[][] = [];
   const contours: Point[][] = [];
 
-  for (const part of subpaths(d)) {
-    probe.setAttribute("d", part);
-    const length = probe.getTotalLength();
+  for (const sub of subpaths(d)) {
+    const { length, at } = measure(sub.points);
     if (length < OUTLINE_MIN_PIECE) continue;
-    const at = (s: number) => probe.getPointAtLength(s);
 
     // A ribbon goes out along one side and back along the other: its line runs between them.
     const half = length / 2;
@@ -143,13 +227,13 @@ function traceOutline(el: SVGGeometryElement): Line[] {
       const a = at(s),
         b = at(length - s);
       width = Math.max(width, Math.hypot(a.x - b.x, a.y - b.y));
-      middle.push(svgPoint(matrix, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }));
+      middle.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
     }
     if (width <= OUTLINE_MAX_WIDTH) {
       ribbons.push(middle);
     } else {
       const count = Math.ceil(length / 4);
-      contours.push(Array.from({ length: count + 1 }, (_, i) => svgPoint(matrix, at((length * i) / count))));
+      contours.push(Array.from({ length: count + 1 }, (_, i) => at((length * i) / count)));
     }
   }
 
@@ -193,6 +277,8 @@ function chainPieces(pieces: Point[][]): Line[] {
   }
   return lines;
 }
+
+/* ---------- screen paths ---------- */
 
 function toScreenPath({ points, closed }: Line, shape: RawShape, scale: number): Path {
   const screen = points.map((p) => ({

@@ -3,13 +3,23 @@
  * canvas. Imperative on purpose, so React stays out of the animation frame loop.
  * Ported from khazaaen-sousa/index.html.
  */
-import { GALLERY_CONFIG, IMAGE_DIR, LAYOUT, SHAPES } from "./config";
+import { GALLERY_CONFIG, IMAGE_DIR, IMAGE_FADE_MS, LAYOUT, SHAPES, SHAPES_URL } from "./config";
 import { drifted, driftDistance, type Pose } from "./drift";
-import { lerp, parseShape, toScreenPaths } from "./geometry";
+import { lerp, type Path } from "./geometry";
 import { GALLERY_IMAGES } from "./images";
 import { buildLayouts, type GalleryFile, type Layout, type Rect, type ShapeInput } from "./layout";
 
-type Pictured = GalleryFile & { bitmap: HTMLImageElement | null };
+type Pictured = GalleryFile & { bitmap: HTMLImageElement | null; loadedAt: number };
+
+/** The precomputed shapes file (scripts/gallery-shapes.mjs). */
+type ShapesFile = {
+  zoom: number;
+  scales: number[];
+  shapes: { file: string; height: number; paths: { closed: boolean; length: number; points: number[] }[] }[];
+};
+
+// Widths the image optimizer serves (Next's default imageSizes).
+const IMAGE_WIDTHS = [64, 96, 128, 256, 384];
 
 export type GalleryEngine = {
   /** Moves to a shape from wherever the images are now, even mid-transition. */
@@ -57,6 +67,7 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
     aspect: width / height,
     isLandscape: width > height,
     bitmap: null,
+    loadedAt: 0,
   }));
   const pool = shuffled([...files, ...files, ...files], mulberry32(GALLERY_CONFIG.seed));
 
@@ -166,6 +177,7 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
   }
 
   function draw() {
+    const now = performance.now();
     // Multiply needs an opaque backdrop to act on, so the background is painted here too.
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
@@ -186,7 +198,8 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
       const w = pose.w * grow,
         h = pose.h * grow;
       if (Math.abs(pose.x) - w / 2 > left || pose.y + h / 2 < -top || pose.y - h / 2 > bottom) return;
-      ctx.globalAlpha = pose.alpha!;
+      // Images appear as they arrive, each with a short fade.
+      ctx.globalAlpha = pose.alpha! * Math.min(1, (now - image.loadedAt) / IMAGE_FADE_MS);
       ctx.drawImage(image.bitmap!, pose.x - w / 2, pose.y - h / 2, w, h);
     });
   }
@@ -280,25 +293,40 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
 
   /* ---------- setup ---------- */
 
-  function loadImage(file: Pictured) {
-    return new Promise<void>((resolve) => {
-      const el = new Image();
-      el.onload = () => {
-        file.bitmap = el;
-        resolve();
-      };
-      el.onerror = () => {
-        console.warn("Could not load", file.file);
-        resolve();
-      };
-      el.src = IMAGE_DIR + encodeURIComponent(file.file);
-    });
+  // Through Next's image optimizer: resized to what the screen needs, as WebP/AVIF.
+  function imageUrl(file: string) {
+    const largestSide = LAYOUT.imageSize * 1.25 * scale * Math.min(window.devicePixelRatio || 1, 2);
+    const width = IMAGE_WIDTHS.find((w) => w >= largestSide) ?? IMAGE_WIDTHS.at(-1)!;
+    return `/_next/image?url=${encodeURIComponent(IMAGE_DIR + file)}&w=${width}&q=75`;
   }
 
-  async function loadShape(file: string) {
-    const response = await fetch(file);
-    if (!response.ok) throw new Error(`${file} was not found`);
-    return parseShape(await response.text(), file);
+  function loadImage(file: Pictured, urgent: boolean) {
+    const el = new Image();
+    el.decoding = "async";
+    if (urgent) el.fetchPriority = "high";
+    el.onload = () => {
+      file.bitmap = el;
+      file.loadedAt = performance.now();
+    };
+    el.onerror = () => console.warn("Could not load", file.file);
+    el.src = imageUrl(file.file);
+  }
+
+  async function loadShapes(): Promise<{ height: number; paths: Path[] }[]> {
+    const response = await fetch(SHAPES_URL);
+    if (!response.ok) throw new Error(`${SHAPES_URL} was not found (run npm run gallery:shapes)`);
+    const data: ShapesFile = await response.json();
+    if (data.zoom !== LAYOUT.zoom || data.scales.join() !== SHAPES.map((s) => s.scale).join()) {
+      console.warn(`${SHAPES_URL} is out of date with config.ts: run npm run gallery:shapes`);
+    }
+    return data.shapes.map(({ height, paths }) => ({
+      height,
+      paths: paths.map(({ closed, length, points }) => ({
+        closed,
+        length,
+        points: Array.from({ length: points.length / 2 }, (_, k) => ({ x: points[2 * k], y: points[2 * k + 1] })),
+      })),
+    }));
   }
 
   const observer = new ResizeObserver(resize);
@@ -310,21 +338,23 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
     // Images keep clear of the quote, so the font that sets its size must be ready first.
     const family = getComputedStyle(quote).fontFamily;
     const fontReady = document.fonts.load(`500 32px ${family}`).catch(() => {});
-    const [raws] = await Promise.all([Promise.all(SHAPES.map((s) => loadShape(s.file))), fontReady]);
+    const [loaded] = await Promise.all([loadShapes(), fontReady]);
     if (destroyed) return;
 
-    const shapes: ShapeInput[] = raws.map((raw, i) => {
-      const zoom = SHAPES[i].scale * LAYOUT.zoom;
-      return { paths: toScreenPaths(raw, zoom), height: raw.height * zoom, quote: measureQuote(SHAPES[i].quote) };
-    });
+    const shapes: ShapeInput[] = loaded.map((shape, i) => ({ ...shape, quote: measureQuote(SHAPES[i].quote) }));
     layouts = buildLayouts(shapes, pool, files, LAYOUT);
     extentBelow = Math.max(0, ...layouts.flat().map((r) => (r ? r.y + r.h / 2 : 0))) + LAYOUT.imageSize / 2;
     updateHeight();
 
-    await Promise.all(files.map(loadImage));
-    if (destroyed) return;
+    // No waiting for images: the first shape's load first, and each appears as it arrives.
+    const firstShape = new Set(pool.filter((_, i) => layouts[0][i]));
+    files.forEach((file) => {
+      if (firstShape.has(file)) loadImage(file, true);
+    });
+    files.forEach((file) => {
+      if (!firstShape.has(file)) loadImage(file, false);
+    });
 
-    canvas.dataset.ready = "";
     showQuote();
     lastFrame = performance.now();
     raf = requestAnimationFrame(frame);

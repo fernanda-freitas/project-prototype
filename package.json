@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "gallery:manifest": "node scripts/gallery-manifest.mjs"
+    "gallery:manifest": "node scripts/gallery-manifest.mjs",
+    "gallery:shapes": "node scripts/gallery-shapes.mjs",
+    "predev": "npm run gallery:manifest --silent && npm run gallery:shapes --silent",
+    "prebuild": "npm run gallery:manifest --silent && npm run gallery:shapes --silent"
   },
   "dependencies": {
     "next": "16.5.0",

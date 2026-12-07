@@ -69,3 +69,9 @@ export const LAYOUT = {
 };
 
 export const IMAGE_DIR = "/gallery/img/";
+
+/** Shape lines, precomputed from the SVGs by scripts/gallery-shapes.mjs. */
+export const SHAPES_URL = "/gallery/shapes.json";
+
+/** How long an image takes to fade in once it has loaded, in ms. */
+export const IMAGE_FADE_MS = 600;
