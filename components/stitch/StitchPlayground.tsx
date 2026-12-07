@@ -11,7 +11,7 @@ export function StitchPlayground() {
   const [effect, setEffect] = useState<Effect>("pop");
   const [order, setOrder] = useState<Order>("radial");
   const [trigger, setTrigger] = useState<Trigger>("load");
-  const [duration, setDuration] = useState(1200);
+  const [duration, setDuration] = useState(500);
   const [cellDuration, setCellDuration] = useState(400);
   const [cell, setCell] = useState(8);
   const [run, setRun] = useState(0);
@@ -20,10 +20,10 @@ export function StitchPlayground() {
   // Any change restarts the animation so the result is visible immediately.
   const set =
     <T,>(fn: (v: T) => void) =>
-    (v: T) => {
-      fn(v);
-      replay();
-    };
+      (v: T) => {
+        fn(v);
+        replay();
+      };
 
   const code = `<Stitch pattern="…" effect="${effect}" order="${order}" trigger="${trigger}" duration={${duration}} cellDuration={${cellDuration}} />`;
 

@@ -75,3 +75,25 @@ export const SHAPES_URL = "/gallery/shapes.json";
 
 /** How long an image takes to fade in once it has loaded, in ms. */
 export const IMAGE_FADE_MS = 600;
+
+/**
+ * While the page loads, the images of the first shape's smallest circle turn slowly on a ring
+ * `scale` times that circle. Then the ring speeds up a little and settles, shrinking onto the
+ * circle, each image landing on its own place: the preloader becomes the shape. Only then does
+ * the rest of the first shape come in, and after it the quote.
+ */
+export const PRELOADER = {
+  scale: 1.5,
+  /** The ring turns at least this long, so a fast connection doesn't make it flash, in ms. */
+  minMs: 1200,
+  /** Spins up anyway if some of the ring's images are still missing after this long, in ms. */
+  maxMs: 8000,
+  /** How fast the ring turns while waiting, in px/s at the reference width. */
+  speed: 40,
+  /** The final spin, from the turning ring onto the circle, in ms. */
+  spinMs: 1600,
+  /** How much of a turn the final spin makes (when the images are in on time). */
+  turn: 0.25,
+  /** How long the rest of the first shape takes to come in after the spin, in ms. */
+  enterMs: 1500,
+};

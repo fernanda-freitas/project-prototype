@@ -3,13 +3,19 @@
  * canvas. Imperative on purpose, so React stays out of the animation frame loop.
  * Ported from khazaaen-sousa/index.html.
  */
-import { GALLERY_CONFIG, IMAGE_DIR, IMAGE_FADE_MS, LAYOUT, SHAPES, SHAPES_URL } from "./config";
+import { GALLERY_CONFIG, IMAGE_DIR, IMAGE_FADE_MS, LAYOUT, PRELOADER, SHAPES, SHAPES_URL } from "./config";
 import { drifted, driftDistance, type Pose } from "./drift";
 import { lerp, type Path } from "./geometry";
 import { GALLERY_IMAGES } from "./images";
 import { buildLayouts, type GalleryFile, type Layout, type Rect, type ShapeInput } from "./layout";
+import { findRing, hermite, type Ring } from "./preloader";
 
-type Pictured = GalleryFile & { bitmap: HTMLImageElement | null; loadedAt: number };
+type Pictured = GalleryFile & {
+  bitmap: HTMLImageElement | null;
+  loadedAt: number;
+  /** Loaded or failed: nothing more to wait for. */
+  settled: boolean;
+};
 
 /** The precomputed shapes file (scripts/gallery-shapes.mjs). */
 type ShapesFile = {
@@ -55,6 +61,13 @@ function shuffled<T>(list: T[], random: () => number): T[] {
 }
 
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+const smoothstep = (t: number) => t * t * (3 - 2 * t);
+
+/** The speed of driftDistance after `ms`, in px per ms. */
+const driftRate = (ms: number, speed: number, ease: number) => (speed * (1 - Math.exp(-ms / 1000 / ease))) / 1000;
+
+/** The final spin of the preloader's ring: its turn over time u ∈ [0, 1] (see hermite). */
+type Spin = { from: number; delta: number; v0: number; v1: number };
 
 export function createGallery({ stage, canvas, quote, autoplay = true, onShapeChange }: Options): GalleryEngine {
   const ctx = canvas.getContext("2d")!;
@@ -68,6 +81,7 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
     isLandscape: width > height,
     bitmap: null,
     loadedAt: 0,
+    settled: false,
   }));
   const pool = shuffled([...files, ...files, ...files], mulberry32(GALLERY_CONFIG.seed));
 
@@ -82,20 +96,25 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
   let originY = 0;
   let extentBelow = 0; // in reference px
   let shapeIndex = 0; // the shape on screen, or the one being moved to
-  // Where the current transition starts: the previous shape's layout, still gliding, or the
-  // poses images were frozen at if a transition was interrupted.
-  let fromLayout: Layout | null = null;
-  let fromPoses: (Pose | null)[] = [];
+  // Where the current transition starts: the previous shape (or the preloader) still
+  // gliding, or the poses images were frozen at if a transition was interrupted.
+  let fromPose: (i: number) => Pose | null = () => null;
   // The glide never stops, not even during transitions, so images never come to a rest.
   let driftElapsed = 0;
-  let phase: "hold" | "transition" = "hold";
+  // The first shape's smallest circle, turning enlarged while the page loads (see PRELOADER),
+  // and its final spin onto the shape while that runs.
+  let ring: Ring | null = null;
+  let ringFiles: Pictured[] = [];
+  let spin: Spin | null = null;
+  let phase: "preload" | "hold" | "transition" = "preload";
   let phaseElapsed = 0;
   let lastFrame = 0;
   let quoteWidth = 0;
   let raf = 0;
   let destroyed = false;
 
-  const transitionDuration = () => (reducedMotion ? 1 : GALLERY_CONFIG.transitionMs);
+  // The preloader's final spin and a change of shape last differently.
+  let transitionMs: number = GALLERY_CONFIG.transitionMs;
 
   /* ---------- sizing ---------- */
 
@@ -147,10 +166,16 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
   // An image's position at this point of the transition. An image only one of the two
   // shapes uses stays where it is and fades.
   function poseOf(i: number, progress: number): Pose | null {
+    if (spin) {
+      // Only the ring is on screen while it spins.
+      if (!ring?.angle.has(i)) return null;
+      const u = Math.min(1, progress);
+      const turn = spin.from + hermite(u, spin.delta, spin.v0, spin.v1);
+      return ringPose(i, turn, lerp(PRELOADER.scale, 1, smoothstep(u)));
+    }
     // Both ends keep gliding, so the blend starts and ends at the glide's own speed.
-    const d = glide();
-    const start = fromLayout ? drifted(fromLayout[i], d, LAYOUT.imageSize) : fromPoses[i],
-      end = drifted(layouts[shapeIndex][i], d, LAYOUT.imageSize);
+    const start = fromPose(i),
+      end = drifted(layouts[shapeIndex][i], glide(), LAYOUT.imageSize);
     if (!start && !end) return null;
     const a: Pose = start || { ...end!, alpha: 0 };
     const b: Pose = end || { ...start!, alpha: 0 };
@@ -166,13 +191,67 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
   }
 
   // How far every image has glided along its line since the page started.
-  function glide() {
-    return reducedMotion ? 0 : driftDistance(driftElapsed, GALLERY_CONFIG.driftSpeed, GALLERY_CONFIG.driftEase);
+  function glide(ms = driftElapsed) {
+    return reducedMotion ? 0 : driftDistance(ms, GALLERY_CONFIG.driftSpeed, GALLERY_CONFIG.driftEase);
   }
 
-  // Where an image is now: moving between shapes, or gliding on the current one.
+  // Where the circle's images are in the first shape at `ms`, as a turn in radians.
+  function shapeTurn(ms: number) {
+    return (ring!.direction * glide(ms)) / ring!.radius;
+  }
+
+  // How far the preloader's ring has turned, in radians. It starts turned so that, if the
+  // images are in on time, the final spin makes just PRELOADER.turn of a turn.
+  function ringTurn(ms = driftElapsed) {
+    if (reducedMotion || !ring) return 0;
+    const turned = (ms: number) =>
+      (ring!.direction * driftDistance(ms, PRELOADER.speed, GALLERY_CONFIG.driftEase)) / (PRELOADER.scale * ring!.radius);
+    const offset =
+      shapeTurn(PRELOADER.minMs + PRELOADER.spinMs) - turned(PRELOADER.minMs) - ring.direction * PRELOADER.turn * 2 * Math.PI;
+    return offset + turned(ms);
+  }
+
+  // An image of the ring, turned by `turn` from its place in the first shape, at `size` times
+  // the circle's radius.
+  function ringPose(i: number, turn: number, size: number): Pose {
+    const angle = ring!.angle.get(i)! + turn,
+      r = ring!.distance.get(i)! * size;
+    return { ...layouts[0][i]!, x: ring!.cx + r * Math.cos(angle), y: ring!.cy + r * Math.sin(angle), alpha: 1 };
+  }
+
+  // A preloader image, turning with its ring.
+  function preloadPose(i: number): Pose | null {
+    return ring?.angle.has(i) ? ringPose(i, ringTurn(), PRELOADER.scale) : null;
+  }
+
+  // From the turning ring to the circle: the ring speeds up a little and slows down to the
+  // glide's own speed, landing every image on its place in the shape as it is by then.
+  function startSpin() {
+    transitionMs = reducedMotion ? 1 : PRELOADER.spinMs;
+    fromPose = () => null;
+    if (!ring || reducedMotion) return;
+    const { direction, radius } = ring,
+      ease = GALLERY_CONFIG.driftEase;
+    const end = driftElapsed + PRELOADER.spinMs;
+    const from = ringTurn();
+    // Forward, and as close to PRELOADER.turn as the images' places allow (exactly that if the
+    // ring didn't have to wait for them).
+    let delta = shapeTurn(end) - from;
+    const full = 2 * Math.PI;
+    delta += direction * full * Math.ceil(((PRELOADER.turn - 0.2) * full - direction * delta) / full);
+    spin = {
+      from,
+      delta,
+      // Speeds per unit of the spin's progress, so it starts and ends without a jolt.
+      v0: ((direction * driftRate(driftElapsed, PRELOADER.speed, ease)) / (PRELOADER.scale * radius)) * PRELOADER.spinMs,
+      v1: ((direction * driftRate(end, GALLERY_CONFIG.driftSpeed, ease)) / radius) * PRELOADER.spinMs,
+    };
+  }
+
+  // Where an image is now: circling in the preloader, moving between shapes, or gliding.
   function currentPose(i: number): Pose | null {
-    if (phase === "transition") return poseOf(i, phaseElapsed / transitionDuration());
+    if (phase === "preload") return preloadPose(i);
+    if (phase === "transition") return poseOf(i, phaseElapsed / transitionMs);
     return drifted(layouts[shapeIndex][i], glide(), LAYOUT.imageSize);
   }
 
@@ -254,14 +333,17 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
 
   // Starts the next transition from wherever the images are now, even mid-transition.
   function goTo(index: number) {
-    if (index === shapeIndex || !layouts.length) return;
+    if (index === shapeIndex || phase === "preload") return;
     if (phase === "hold") {
-      fromLayout = layouts[shapeIndex];
+      const previous = layouts[shapeIndex];
+      fromPose = (i) => drifted(previous[i], glide(), LAYOUT.imageSize);
     } else {
       // Interrupted mid-transition: start from wherever the images are right now.
-      fromPoses = pool.map((_, i) => currentPose(i));
-      fromLayout = null;
+      const frozen = pool.map((_, i) => currentPose(i));
+      fromPose = (i) => frozen[i];
     }
+    spin = null;
+    transitionMs = reducedMotion ? 1 : GALLERY_CONFIG.transitionMs;
     shapeIndex = index;
     phase = "transition";
     phaseElapsed = 0;
@@ -276,17 +358,36 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
     driftElapsed += step;
     lastFrame = now;
 
+    // The ring spins onto the first shape once it has turned long enough and its own images
+    // are in (or it waited enough).
+    if (
+      phase === "preload" &&
+      phaseElapsed >= PRELOADER.minMs &&
+      (ringFiles.every((file) => file.settled) || phaseElapsed >= PRELOADER.maxMs)
+    ) {
+      startSpin();
+      phase = "transition";
+      phaseElapsed = 0;
+    }
+
     if (autoplay && phase === "hold" && phaseElapsed >= GALLERY_CONFIG.holdMs) {
       goTo((shapeIndex + 1) % SHAPES.length);
     }
 
-    if (phase === "transition" && phaseElapsed >= transitionDuration()) {
+    if (phase === "transition" && phaseElapsed >= transitionMs && spin) {
+      // The ring has become the circle: the rest of the first shape comes in around it.
+      spin = null;
+      const circle = ring!.angle;
+      fromPose = (i) => (circle.has(i) ? drifted(layouts[0][i], glide(), LAYOUT.imageSize) : null);
+      transitionMs = PRELOADER.enterMs;
+      phaseElapsed = 0;
+    } else if (phase === "transition" && phaseElapsed >= transitionMs) {
       phase = "hold";
       phaseElapsed = 0;
       showQuote();
     }
 
-    // Something always moves (a transition or the glide), so every frame is drawn.
+    // Something always moves (the preloader, a transition or the glide), so every frame is drawn.
     draw();
     raf = requestAnimationFrame(frame);
   }
@@ -307,8 +408,12 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
     el.onload = () => {
       file.bitmap = el;
       file.loadedAt = performance.now();
+      file.settled = true;
     };
-    el.onerror = () => console.warn("Could not load", file.file);
+    el.onerror = () => {
+      file.settled = true;
+      console.warn("Could not load", file.file);
+    };
     el.src = imageUrl(file.file);
   }
 
@@ -346,16 +451,16 @@ export function createGallery({ stage, canvas, quote, autoplay = true, onShapeCh
     extentBelow = Math.max(0, ...layouts.flat().map((r) => (r ? r.y + r.h / 2 : 0))) + LAYOUT.imageSize / 2;
     updateHeight();
 
-    // No waiting for images: the first shape's load first, and each appears as it arrives.
-    const firstShape = new Set(pool.filter((_, i) => layouts[0][i]));
-    files.forEach((file) => {
-      if (firstShape.has(file)) loadImage(file, true);
-    });
-    files.forEach((file) => {
-      if (!firstShape.has(file)) loadImage(file, false);
-    });
+    ring = findRing(loaded[0].paths, layouts[0]);
 
-    showQuote();
+    // No waiting for images: each appears as it arrives. The ring's come first (the preloader
+    // waits for them), then the rest of the first shape's, then everything else.
+    ringFiles = [...new Set((ring?.indices ?? []).map((i) => pool[i]))];
+    const firstShapeFiles = pool.filter((_, i) => layouts[0][i]);
+    const firstShape = new Set(firstShapeFiles);
+    new Set([...ringFiles, ...firstShapeFiles, ...files]).forEach((file) => loadImage(file, firstShape.has(file)));
+
+    // The quote waits for the first shape (it appears at the end of the preloader's transition).
     lastFrame = performance.now();
     raf = requestAnimationFrame(frame);
   }
