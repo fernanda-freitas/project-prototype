@@ -1,5 +1,6 @@
 import { Stitch, type StitchProps } from "@/components/stitch/Stitch";
-import type { FriezeName } from "@/components/stitch/patterns";
+import { friezes, type FriezeName } from "@/components/stitch/patterns";
+import type { CSSProperties } from "react";
 
 type Animation = Pick<StitchProps, "effect" | "order" | "trigger" | "duration" | "cellDuration">;
 
@@ -14,6 +15,12 @@ type Props = {
   /** How the frieze animates (see components/stitch). */
   animation?: Animation;
 };
+
+// The tallest frieze's height for its width (as drawn: 5 units a cell, less the last gap).
+// Every frieze gets that much room, centred in it, so switching one never moves what's below.
+const friezeRoom = Math.max(
+  ...Object.values(friezes).map(({ motif, repeat }) => (motif.length * 5 - 1) / (motif[0].length * repeat * 5 - 1)),
+);
 
 // Prototype: links lead nowhere, the form sends nothing.
 const noop = "#";
@@ -36,7 +43,9 @@ export function Footer({
 
         <p className="[text-box:trim-both_cap_alphabetic] mt-9.5 text-[17.6cqw] leading-none whitespace-nowrap uppercase">Khazaaen</p>
 
-        <Stitch pattern={pattern} title={`${pattern} pattern`} className="mt-10 w-full" {...animation} />
+        <div className="mt-10 flex items-center" style={{ aspectRatio: 1 / friezeRoom } as CSSProperties}>
+          <Stitch pattern={pattern} title={`${pattern} pattern`} className="w-full" {...animation} />
+        </div>
 
         <div className="mt-8.5 grid gap-5 md:grid-cols-2">
           <label className="flex h-16 items-center justify-between gap-4 rounded-[2px] border border-[#bbb] bg-white pr-1.5 pl-2.5">
