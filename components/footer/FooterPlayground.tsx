@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { Choice, Range, ReplayButton } from "@/components/stitch/controls";
 import { effects, orders, triggers } from "@/components/stitch/Stitch";
@@ -16,6 +17,9 @@ export function FooterPlayground() {
   const [pattern, setPattern] = useState(FOOTER_DEFAULTS.pattern);
   const [animation, setAnimation] = useState(FOOTER_DEFAULTS.animation);
   const [run, setRun] = useState(0);
+  // The footer lives in the layout, which stays put when the page changes: keyed by the page,
+  // it starts over on each one, so an in-view animation plays again (the controls stay).
+  const pathname = usePathname();
 
   const replay = () => setRun((n) => n + 1);
   // Any change restarts the animation so the result is visible immediately.
@@ -49,7 +53,7 @@ export function FooterPlayground() {
         </div>
         <code className="block overflow-x-auto bg-black/5 p-4">{code}</code>
       </div>
-      <Footer key={run} pattern={pattern} animation={animation} />
+      <Footer key={`${pathname}:${run}`} pattern={pattern} animation={animation} />
     </div>
   );
 }
