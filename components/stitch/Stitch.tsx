@@ -2,7 +2,7 @@ import { StitchInView } from "./StitchInView";
 import { StitchSvg, type StitchProps } from "./StitchSvg";
 
 export type { StitchProps } from "./StitchSvg";
-export { orders, effects, triggers, type Order, type Effect, type Trigger } from "./core";
+export { orders, effects, triggers, type Order, type Effect, type Trigger, type StitchName } from "./core";
 
 /**
  * Embroidery pattern. Static by default; pass `effect` to animate.

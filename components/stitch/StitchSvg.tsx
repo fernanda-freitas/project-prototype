@@ -1,6 +1,5 @@
 import type { CSSProperties, Ref, SVGProps } from "react";
-import type { PatternName } from "./patterns";
-import { getStitch, type Effect, type Order, type Trigger } from "./core";
+import { getStitch, type Effect, type Order, type StitchName, type Trigger } from "./core";
 
 /*
  * Grid geometry in viewBox units: cell = 4, gap = 1 (gap is 25% of the cell).
@@ -10,7 +9,8 @@ const CELL = 4;
 const PITCH = 5;
 
 export type StitchProps = Omit<SVGProps<SVGSVGElement>, "children" | "ref"> & {
-  pattern: PatternName;
+  /** A pattern, or a frieze (repeated side by side; give it `className="w-full"` to span its container). */
+  pattern: StitchName;
   /** Accessible label. Omit for purely decorative use (hidden from assistive tech). */
   title?: string;
   /** Enables animation. Without it the pattern is static. */

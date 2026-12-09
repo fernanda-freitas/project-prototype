@@ -1,7 +1,10 @@
-import { patterns, type PatternName } from "./patterns";
+import { friezes, patterns, type FriezeName, type PatternName } from "./patterns";
+
+/** A pattern, or a frieze (a motif repeated side by side). */
+export type StitchName = PatternName | FriezeName;
 
 /** Order in which stitches appear. */
-export const orders = ["radial", "rows", "stitch", "diagonal", "random", "mirror"] as const;
+export const orders = ["radial", "rows", "columns", "stitch", "diagonal", "random", "mirror", "tile"] as const;
 export type Order = (typeof orders)[number];
 
 /** What each stitch does when it animates. */
@@ -14,9 +17,10 @@ export type Trigger = (typeof triggers)[number];
 
 type BaseCell = { r: number; c: number; i: number; d: number };
 export type Cell = BaseCell & { o: number };
-type Parsed = { name: string; cols: number; rows: number; cells: BaseCell[] };
+/** `tileCols`: width of the repeated motif (a frieze), or of the whole pattern. */
+type Parsed = { name: string; cols: number; rows: number; tileCols: number; cells: BaseCell[] };
 
-function parse(name: string, rows: readonly string[]): Parsed {
+function parse(name: string, rows: readonly string[], tileCols = rows[0]?.length ?? 0): Parsed {
   const cols = rows[0]?.length ?? 0;
   const cr = (rows.length - 1) / 2;
   const cc = (cols - 1) / 2;
@@ -34,13 +38,17 @@ function parse(name: string, rows: readonly string[]): Parsed {
     }
   });
 
-  return { name, cols, rows: rows.length, cells };
+  return { name, cols, rows: rows.length, tileCols, cells };
 }
 
-// Parsed once, at module load.
-const parsed = Object.fromEntries(
-  Object.entries(patterns).map(([name, rows]) => [name, parse(name, rows)]),
-) as Record<PatternName, Parsed>;
+// Parsed once, at module load. A frieze is parsed with its motif already repeated.
+const parsed = Object.fromEntries([
+  ...Object.entries(patterns).map(([name, rows]) => [name, parse(name, rows)]),
+  ...Object.entries(friezes).map(([name, { motif, repeat }]) => [
+    name,
+    parse(name, motif.map((row) => row.repeat(repeat)), motif[0].length),
+  ]),
+]) as Record<StitchName, Parsed>;
 
 /** Deterministic hash → [0, 1). Same result on server and client (no hydration mismatch). */
 function hash(n: number): number {
@@ -59,6 +67,8 @@ function seedOf(name: string): number {
 const keyOf: Record<Order, (cell: BaseCell, p: Parsed, seed: number) => number> = {
   radial: (cell) => cell.d,
   rows: (cell) => cell.r,
+  // Left to right, like a band being embroidered along the cloth.
+  columns: (cell) => cell.c,
   // Serpentine, like a needle going back and forth.
   stitch: (cell, p) => cell.r * p.cols + (cell.r % 2 ? p.cols - 1 - cell.c : cell.c),
   diagonal: (cell) => cell.r + cell.c,
@@ -69,13 +79,15 @@ const keyOf: Record<Order, (cell: BaseCell, p: Parsed, seed: number) => number> 
     const b = Math.abs(2 * cell.c - (p.cols - 1));
     return hash(seed + Math.min(a, b) * 1000 + Math.max(a, b));
   },
+  // Every motif of a frieze opens from its own centre, all at once (radial, on a pattern).
+  tile: (cell, p) => Math.abs(cell.r - (p.rows - 1) / 2) + Math.abs((cell.c % p.tileCols) - (p.tileCols - 1) / 2),
 };
 
 /**
  * Cells of a pattern, each with `o`: its normalised position (0…1) in the given order.
  * Normalising by rank keeps total duration independent of pattern size and spreads steps evenly.
  */
-export function getStitch(pattern: PatternName, order: Order = "radial") {
+export function getStitch(pattern: StitchName, order: Order = "radial") {
   const p = parsed[pattern];
   const seed = seedOf(p.name);
   const keys = p.cells.map((cell) => keyOf[order](cell, p, seed));

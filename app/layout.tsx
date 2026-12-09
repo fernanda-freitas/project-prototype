@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import localFont from "next/font/local";
 import "./globals.css";
 import Link from "next/link";
+import { FooterPlayground } from "@/components/footer/FooterPlayground";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -37,7 +38,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <Link href="/" className="text-black">Homepage</Link>
           <Link href="/patterns" className="text-black">Patterns</Link>
         </nav>
-        {children}</body>
+        {children}
+        <div className="h-[100px]" />
+        <FooterPlayground />
+      </body>
     </html>
   );
 }

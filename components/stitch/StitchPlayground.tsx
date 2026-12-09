@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useState, type CSSProperties } from "react";
+import { Choice, Range, ReplayButton, UnitInput } from "./controls";
 import { Stitch, effects, orders, triggers, type Effect, type Order, type Trigger } from "./Stitch";
 import { patterns, type PatternName } from "./patterns";
 
@@ -36,13 +37,7 @@ export function StitchPlayground() {
         <Range label="duration" unit="ms" value={duration} min={0} max={4000} step={50} onChange={set(setDuration)} />
         <Range label="cell duration" unit="ms" value={cellDuration} min={50} max={1500} step={25} onChange={set(setCellDuration)} />
         <UnitInput label="cell size" unit="px" value={cell} onChange={setCell} />
-        <button
-          type="button"
-          onClick={replay}
-          className="h-8 border border-current px-4 uppercase tracking-wider hover:bg-black hover:text-white"
-        >
-          Replay
-        </button>
+        <ReplayButton onClick={replay} />
       </div>
 
       <section
@@ -68,103 +63,5 @@ export function StitchPlayground() {
 
       <code className="block overflow-x-auto bg-black/5 p-4">{code}</code>
     </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className="uppercase tracking-wider opacity-60">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-function Choice<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: readonly T[];
-  onChange: (v: T) => void;
-}) {
-  return (
-    <Field label={label}>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value as T)}
-        className="h-8 border border-current bg-transparent px-2"
-      >
-        {options.map((o) => (
-          <option key={o}>{o}</option>
-        ))}
-      </select>
-    </Field>
-  );
-}
-
-/** Free text input with a fixed unit suffix; only valid positive numbers are applied. */
-function UnitInput({
-  label,
-  unit,
-  value,
-  onChange,
-}: {
-  label: string;
-  unit: string;
-  value: number;
-  onChange: (v: number) => void;
-}) {
-  const [text, setText] = useState(String(value));
-
-  return (
-    <Field label={label}>
-      <span className="flex h-8 w-24 items-center border border-current px-2">
-        <input
-          type="text"
-          inputMode="decimal"
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            const n = Number(e.target.value.replace(",", "."));
-            if (e.target.value.trim() !== "" && Number.isFinite(n) && n > 0) onChange(n);
-          }}
-          onBlur={() => setText(String(value))}
-          className="w-full min-w-0 bg-transparent outline-none"
-        />
-        <span className="opacity-60">{unit}</span>
-      </span>
-    </Field>
-  );
-}
-
-function Range({
-  label,
-  unit,
-  value,
-  onChange,
-  ...input
-}: {
-  label: string;
-  unit: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <Field label={`${label} · ${value}${unit}`}>
-      <input
-        type="range"
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="h-8 w-36 accent-black"
-        {...input}
-      />
-    </Field>
   );
 }

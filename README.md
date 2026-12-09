@@ -3,7 +3,7 @@
 Site em Next.js 16 (App Router) com duas animações independentes:
 
 1. **Animação das shapes (homepage)**: imagens do arquivo que percorrem as linhas de quatro formas, desenhadas em canvas.
-2. **Animação dos patterns (/patterns)**: padrões de bordado desenhados como grelhas de quadrados em SVG e animados com CSS.
+2. **Animação dos patterns (/patterns e footer)**: padrões de bordado desenhados como grelhas de quadrados em SVG e animados com CSS. O footer, presente em todas as páginas, usa este mesmo sistema nos seus frisos.
 
 As duas animações não partilham código.
 
@@ -99,9 +99,9 @@ A animação só se vê num browser real: corre `npm run dev`. O Chrome headless
 
 ---
 
-## 2. Animação dos patterns (/patterns)
+## 2. Animação dos patterns (/patterns e footer)
 
-Código em `components/stitch/`. A página `/patterns` mostra um **playground** para experimentar combinações.
+Código em `components/stitch/`. Há dois **playgrounds** para experimentar combinações: um em `/patterns`, para os padrões, e outro integrado no footer, para os frisos.
 
 ### O que é um pattern
 
@@ -121,6 +121,34 @@ Há seis padrões, vindos das frames "Shape 1"…"Shape 6" do Figma: `star`, `ra
 - não há cantos arredondados.
 
 Para criar um padrão novo, acrescenta uma entrada em `patterns.ts`. Todas as linhas têm de ter o mesmo comprimento; se não tiverem, dá erro.
+
+### Frisos
+
+Os frisos são faixas largas que repetem um motivo lado a lado. São usados no footer. Em `patterns.ts`, no objeto `friezes`, cada friso guarda só um motivo e o número de repetições:
+
+```ts
+diamonds: {
+  repeat: 8,
+  motif: [
+    "...............................#",
+    ...
+  ],
+},
+```
+
+Há três frisos, vindos do Figma ("Footer v3", Pattern 1…3):
+
+| Friso | Motivo | Repetições |
+| --- | --- | --- |
+| `triangles` | 64 × 34 células | 4× |
+| `diamonds` | 32 × 31 células | 8× |
+| `sawtooth` | 11 × 27 células | 23× |
+
+- As grelhas foram extraídas automaticamente das posições das células no Figma, não à mão.
+- No Figma, o espaço entre células dos frisos era cerca de 40% da célula. Aqui seguem a mesma regra dos 25% dos outros padrões.
+- No `sawtooth` do Figma, alguns dentes ficavam uma coluna mais afastados; aqui a distância é regular.
+
+Usam-se como qualquer padrão: `<Stitch pattern="diamonds" className="w-full" />`. Com `w-full`, o friso ocupa toda a largura do contentor e escala com ela, mantendo sempre o mesmo número de repetições. Por isso, `--stitch-cell` não se aplica aos frisos.
 
 ### Usar
 
@@ -145,20 +173,41 @@ Sem `effect`, o padrão é estático. Com `effect`, cada célula anima com um at
 | Prop | Valores | O que faz |
 | --- | --- | --- |
 | `effect` | `fade`, `pop`, `spin`, `steps` | Como cada célula aparece: fade, cresce com ressalto, roda enquanto cresce, ou aparece de uma vez. |
-| `order` | `radial`, `rows`, `stitch`, `diagonal`, `random`, `mirror` | Ordem pela qual as células aparecem:<br>• `radial`: do centro para fora;<br>• `rows`: linha a linha;<br>• `stitch`: em ziguezague, como uma agulha;<br>• `diagonal`: na diagonal;<br>• `random`: aleatória, mas sempre igual;<br>• `mirror`: grupos simétricos ao mesmo tempo. |
+| `order` | `radial`, `rows`, `columns`, `stitch`, `diagonal`, `random`, `mirror`, `tile` | Ordem pela qual as células aparecem:<br>• `radial`: do centro para fora;<br>• `rows`: linha a linha;<br>• `columns`: da esquerda para a direita, como um pano a ser bordado;<br>• `stitch`: em ziguezague, como uma agulha;<br>• `diagonal`: na diagonal;<br>• `random`: aleatória, mas sempre igual;<br>• `mirror`: grupos simétricos ao mesmo tempo;<br>• `tile`: num friso, cada motivo abre a partir do seu próprio centro, todos ao mesmo tempo (num padrão simples, é igual a `radial`). |
 | `trigger` | `load`, `in-view`, `hover`, `loop` | Quando anima: ao carregar, ao entrar no ecrã (uma vez), com o rato por cima, ou em ciclo (vai e volta). |
 | `duration` | ms (por defeito 1200) | Tempo entre a primeira e a última célula começarem a animar. |
 | `cellDuration` | ms (por defeito 400) | Duração da animação de cada célula. |
 
 ### Como funciona
 
-1. **`core.ts`** lê o texto do padrão e calcula, para cada célula, um valor `o` entre 0 e 1: a sua posição na ordem escolhida. Células com a mesma posição animam juntas. O valor é normalizado, por isso a duração total não depende do tamanho do padrão. A ordem `random` usa um hash determinístico, que dá o mesmo resultado no servidor e no browser.
+1. **`core.ts`** lê o texto do padrão (num friso, com o motivo já repetido) e calcula, para cada célula, um valor `o` entre 0 e 1: a sua posição na ordem escolhida. Células com a mesma posição animam juntas. O valor é normalizado, por isso a duração total não depende do tamanho do padrão. A ordem `random` usa um hash determinístico, que dá o mesmo resultado no servidor e no browser.
 2. **`StitchSvg.tsx`** desenha um `<rect>` por célula e passa os valores ao CSS como variáveis (`--o`, `--stitch-duration`, etc.) e atributos (`data-effect`, `data-trigger`).
 3. **`app/globals.css`** tem as animações. O atraso de cada célula é `--o × duration`. Os efeitos são `@keyframes`, e os triggers são seletores sobre os atributos: por exemplo, `hover` pausa enquanto o rato não está por cima.
 4. **`Stitch.tsx`** é o componente a usar. Só o trigger `in-view` precisa de JavaScript no browser (`StitchInView.tsx`, com um `IntersectionObserver`). Todos os outros são só CSS e funcionam em Server Components.
 
 Com `prefers-reduced-motion`, as animações são desligadas e o padrão aparece completo.
 
-### Playground
+### Footer
 
-`StitchPlayground.tsx` (página `/patterns`) é uma ferramenta de desenvolvimento. Mostra todos os padrões ao mesmo tempo e permite combinar efeito, ordem, trigger, tempos e tamanho de célula. Qualquer mudança repete a animação. Também mostra o código `<Stitch … />` correspondente, pronto a copiar.
+`components/footer/Footer.tsx` é o footer do site (Figma "Footer v3"), incluído em `app/layout.tsx` e por isso presente em todas as páginas. Por agora é um protótipo:
+- tem os textos do Figma, o campo de email, o botão de doação e os links;
+- os links levam a `#` e o formulário não envia nada.
+
+Recebe duas props:
+- `pattern`: qual dos três frisos mostrar;
+- `animation`: `effect`, `order`, `trigger`, `duration` e `cellDuration` do friso.
+
+Os valores por defeito estão em `FOOTER_DEFAULTS`, no mesmo ficheiro.
+
+O nome "KHAZAAEN" e o friso escalam com a largura do footer. O tamanho do nome usa unidades de container (`cqw`). O resto mantém os tamanhos do Figma a 1440px. Abaixo de 768px, o campo de email e o botão de doação ficam um por cima do outro.
+
+Só existe o peso 500 da Mona Sans no projeto. Os textos que no Figma usam outros pesos (o "KHAZAAEN" e os botões) ficam por agora próximos do desenho, mas não iguais.
+
+### Playgrounds
+
+São ferramentas de desenvolvimento. Os dois usam os mesmos controlos, definidos em `components/stitch/controls.tsx`. Em ambos, qualquer mudança repete a animação.
+
+- **Patterns:** `StitchPlayground.tsx`, na página `/patterns`. Mostra os seis padrões ao mesmo tempo e permite combinar efeito, ordem, trigger, tempos e tamanho de célula. Também mostra o código `<Stitch … />` correspondente, pronto a copiar.
+- **Footer:** `components/footer/FooterPlayground.tsx`. É o footer real com uma barra de controlos por cima, em todas as páginas. Permite escolher o friso, o efeito, a ordem, o trigger e os tempos. Também mostra o código `<Footer … />` correspondente, pronto a copiar.
+
+**Provisório:** quando a animação do footer estiver escolhida, em `app/layout.tsx` troca `<FooterPlayground />` por `<Footer … />`, com o código copiado da barra. Os controlos desaparecem do site.
