@@ -38,6 +38,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <Link href="/" className="text-black">Homepage</Link>
           <Link href="/patterns" className="text-black">Patterns</Link>
           <Link href="/about" className="text-black">About</Link>
+          <Link href="/donate" className="text-black">Donate</Link>
         </nav>
         {children}
         <div className="h-[100px]" />

@@ -9,16 +9,19 @@
     "lint": "eslint",
     "gallery:manifest": "node scripts/gallery-manifest.mjs",
     "gallery:shapes": "node scripts/gallery-shapes.mjs",
-    "predev": "npm run gallery:manifest --silent && npm run gallery:shapes --silent",
-    "prebuild": "npm run gallery:manifest --silent && npm run gallery:shapes --silent"
+    "donate:glyphs": "node scripts/donate-glyphs.mjs",
+    "predev": "npm run gallery:manifest --silent && npm run gallery:shapes --silent && npm run donate:glyphs --silent",
+    "prebuild": "npm run gallery:manifest --silent && npm run gallery:shapes --silent && npm run donate:glyphs --silent"
   },
   "dependencies": {
+    "matter-js": "^0.20.0",
     "next": "16.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
+    "@types/matter-js": "^0.20.2",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",

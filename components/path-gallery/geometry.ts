@@ -82,6 +82,11 @@ type Subpath = { points: Point[]; closed: boolean };
 const TOKEN = /[MmLlHhVvCcSsQqTtZzAa]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g;
 const CURVE_STEP = 1; // curves are flattened into segments about this long, in SVG units
 
+/** Every point of a path's outline, curves flattened (used for the donate glyphs' outlines). */
+export function pathPoints(d: string): Point[] {
+  return subpaths(d).flatMap((sub) => sub.points);
+}
+
 /** Path data as polylines, one per subpath, in absolute coordinates. */
 function subpaths(d: string): Subpath[] {
   const tokens = d.match(TOKEN) ?? [];
