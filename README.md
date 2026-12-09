@@ -3,7 +3,7 @@
 Site em Next.js 16 (App Router) com duas animações independentes:
 
 1. **Animação das shapes (homepage)**: imagens do arquivo que percorrem as linhas de quatro formas, desenhadas em canvas.
-2. **Animação dos patterns (/patterns e footer)**: padrões de bordado desenhados como grelhas de quadrados em SVG e animados com CSS. O footer, presente em todas as páginas, usa este mesmo sistema nos seus frisos.
+2. **Animação dos patterns (/patterns, footer e /about)**: padrões de bordado desenhados como grelhas de quadrados em SVG e animados com CSS. Usam o mesmo sistema os frisos do footer, presente em todas as páginas, e o mapa do hero da página About.
 
 As duas animações não partilham código.
 
@@ -99,9 +99,9 @@ A animação só se vê num browser real: corre `npm run dev`. O Chrome headless
 
 ---
 
-## 2. Animação dos patterns (/patterns e footer)
+## 2. Animação dos patterns (/patterns, footer e /about)
 
-Código em `components/stitch/`. Há dois **playgrounds** para experimentar combinações: um em `/patterns`, para os padrões, e outro integrado no footer, para os frisos.
+Código em `components/stitch/`. Há três **playgrounds** para experimentar combinações: um em `/patterns`, para os padrões, um integrado no footer, para os frisos, e um em `/about`, para o mapa do hero.
 
 ### O que é um pattern
 
@@ -203,11 +203,41 @@ O nome "KHAZAAEN" e o friso escalam com a largura do footer. O tamanho do nome u
 
 Só existe o peso 500 da Mona Sans no projeto. Os textos que no Figma usam outros pesos (o "KHAZAAEN" e os botões) ficam por agora próximos do desenho, mas não iguais.
 
+### Hero do About
+
+`components/about/AboutHero.tsx`, na página `/about`. É um mapa da Palestina desenhado célula a célula sobre o mar e a terra da região (Figma "Frame 474"). Por agora só tem o mapa; os textos do Figma ainda não estão.
+
+**Dados** (`components/about/map.ts`): uma única grelha de 192 × 113 células cobre o hero inteiro. Cada célula é um carácter:
+- `.` mar;
+- `-` terra;
+- `#` Palestina, com 1.559 células.
+
+A grelha foi extraída automaticamente do Figma: o mapa a partir das células desenhadas, e o mar e a terra a partir de uma captura da grelha sem os textos. Segue a regra dos 25%, tal como os frisos. No Figma o espaço era cerca de 33% da célula.
+
+**Desenho:** um único SVG com três camadas.
+- **Mar e terra:** são estáticos. Cada um é um único desenho feito de faixas por linha, preenchido com um padrão de quadrados. Assim evitam-se cerca de 20 mil elementos.
+- **Mapa:** só esta camada anima. Usa o motor dos patterns (`getStitchGrid` em `core.ts`), por isso tem os mesmos efeitos, ordens e triggers. O trigger `in-view` usa o hook `useInView` de `StitchInView.tsx`.
+
+**Tamanho:**
+- **Largura:** a do ecrã, mas a célula nunca fica abaixo de `minCell` (em px). Abaixo disso o hero deixa de encolher e cortam-se os lados por igual, com o mapa sempre centrado.
+- **Altura:** a proporção do Figma (1440 × 850), com no máximo a altura do ecrã (`100svh`).
+- **Ecrãs largos e baixos:** quando a altura chega ao limite, o desenho inteiro encolhe até caber. O mapa nunca é cortado em cima nem em baixo. Nos lados que sobram, a grelha de mar e terra continua para fora (`BEYOND`), repetindo o tom da ponta de cada linha.
+- **Exceção:** em ecrãs muito baixos, como um telemóvel deitado, manter o mapa inteiro tem prioridade sobre `minCell`, e a célula pode ficar abaixo do mínimo.
+
+**Props:**
+- `minCell`: tamanho mínimo da célula, em px;
+- `animation`: `effect`, `order`, `trigger`, `duration` e `cellDuration` do mapa.
+
+Os valores por defeito estão em `ABOUT_HERO_DEFAULTS`, no mesmo ficheiro.
+
 ### Playgrounds
 
-São ferramentas de desenvolvimento. Os dois usam os mesmos controlos, definidos em `components/stitch/controls.tsx`. Em ambos, qualquer mudança repete a animação.
+São ferramentas de desenvolvimento. Os três usam os mesmos controlos, definidos em `components/stitch/controls.tsx`. Em ambos, qualquer mudança repete a animação.
 
 - **Patterns:** `StitchPlayground.tsx`, na página `/patterns`. Mostra os seis padrões ao mesmo tempo e permite combinar efeito, ordem, trigger, tempos e tamanho de célula. Também mostra o código `<Stitch … />` correspondente, pronto a copiar.
-- **Footer:** `components/footer/FooterPlayground.tsx`. É o footer real com uma barra de controlos por cima, em todas as páginas. Permite escolher o friso, o efeito, a ordem, o trigger e os tempos. Também mostra o código `<Footer … />` correspondente, pronto a copiar.
+- **Footer:** `components/footer/FooterPlayground.tsx`. É o footer real com uma barra de controlos por cima, em todas as páginas. Permite escolher o friso, o efeito, a ordem, o trigger e os tempos. Também mostra o código `<Footer … />` correspondente, pronto a copiar. O footer é recriado a cada mudança de página (`usePathname`), para o `in-view` voltar a funcionar em cada página.
+- **Hero do About:** `components/about/AboutHeroPlayground.tsx`, na página `/about`. Os controlos ficam por baixo do hero. Permite escolher o efeito, a ordem, o trigger, os tempos e o tamanho mínimo da célula (`min cell`). Também mostra o código `<AboutHero … />` correspondente, pronto a copiar.
 
-**Provisório:** quando a animação do footer estiver escolhida, em `app/layout.tsx` troca `<FooterPlayground />` por `<Footer … />`, com o código copiado da barra. Os controlos desaparecem do site.
+**Provisório:** os playgrounds do footer e do About saem do site quando as animações estiverem escolhidas.
+- **Footer:** em `app/layout.tsx`, troca `<FooterPlayground />` por `<Footer … />`, com o código copiado da barra. Para manter o `in-view` em cada página, o footer passa para um `app/template.tsx`.
+- **Hero do About:** em `app/about/page.tsx`, troca `<AboutHeroPlayground />` por `<AboutHero … />`, com o código copiado.

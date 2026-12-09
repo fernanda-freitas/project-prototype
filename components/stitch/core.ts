@@ -88,7 +88,21 @@ const keyOf: Record<Order, (cell: BaseCell, p: Parsed, seed: number) => number> 
  * Normalising by rank keeps total duration independent of pattern size and spreads steps evenly.
  */
 export function getStitch(pattern: StitchName, order: Order = "radial") {
-  const p = parsed[pattern];
+  return ordered(parsed[pattern], order);
+}
+
+const custom = new Map<string, Parsed>();
+
+/**
+ * Like getStitch, for a grid that isn't in patterns.ts (the About hero's map): `#` are the
+ * cells, anything else is empty. Parsed once per name.
+ */
+export function getStitchGrid(name: string, rows: readonly string[], order: Order = "radial") {
+  if (!custom.has(name)) custom.set(name, parse(name, rows));
+  return ordered(custom.get(name)!, order);
+}
+
+function ordered(p: Parsed, order: Order) {
   const seed = seedOf(p.name);
   const keys = p.cells.map((cell) => keyOf[order](cell, p, seed));
   const ranks = new Map([...new Set(keys)].sort((x, y) => x - y).map((k, idx) => [k, idx]));
