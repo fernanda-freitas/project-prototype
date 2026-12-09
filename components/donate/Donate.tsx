@@ -23,6 +23,9 @@ const CONFIG = {
   gravity: 1.4,
   zoneFitMs: 900, // how long the empty zone takes to fit a new quote
   quoteFadeMs: 700, // matches the quote's fade-out
+  recycleMs: 4000, // every so often...
+  recycleCount: 3, // ...this many glyphs at the bottom fade and fall away, and as many new ones fall in
+  recycleFadeMs: 1200, // how long a leaving glyph takes to fade out
 
   // Dragging and collisions
   dragStrength: 0.2, // how tightly a grabbed glyph follows the pointer (0.05 loose, 1 rigid)
@@ -46,7 +49,8 @@ const GLYPHS_URL = "/donate/glyphs.json";
 type GlyphFile = { d: string; centre: Matter.Vector; outline: number[]; area: number; radius: number };
 type Template = GlyphFile & { path: Path2D; points: Matter.Vector[] };
 /** `passing`: falling through the zone (and the glyphs on it), for how long so far, in ms. */
-type Glyph = { body: Matter.Body; template: Template; local: Matter.Vector; passing?: number };
+/** `leaving`: fading out and falling away, for how long so far, in ms. */
+type Glyph = { body: Matter.Body; template: Template; local: Matter.Vector; passing?: number; leaving?: number };
 type Size = { width: number; height: number };
 
 const { Bodies, Body, Composite, Engine, Events, Mouse, MouseConstraint, Query, Render, Runner, Sleeping } = Matter;
@@ -58,11 +62,11 @@ export function Donate() {
   const measureRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
-    let stop = () => {};
+    let stop = () => { };
     let destroyed = false;
     const quote = quoteRef.current!;
     // The zone is sized from the quote, so the font must be ready first.
-    const fontReady = document.fonts.load(`500 32px ${getComputedStyle(quote).fontFamily}`).catch(() => {});
+    const fontReady = document.fonts.load(`500 32px ${getComputedStyle(quote).fontFamily}`).catch(() => { });
     Promise.all([fetch(GLYPHS_URL).then((r) => r.json() as Promise<GlyphFile[]>), fontReady])
       .then(([file]) => {
         if (destroyed) return;
@@ -135,6 +139,8 @@ function run(
   // into an arch over it, so nothing reaches the space below. There, the glyphs that belong
   // below the zone fall first, straight through it, and only collide once they're under it.
   let passThrough = 0;
+  let narrow = false;
+  let recycleElapsed = 0;
   let dropEvery = 0,
     dropElapsed = 0;
   let quoteIndex = 0;
@@ -186,7 +192,7 @@ function run(
     const zoneArea = (zoneSize.width - zoneSize.height) * zoneSize.height + Math.PI * (zoneSize.height / 2) ** 2;
     const target = ((width + 2 * overhang) * (height * CONFIG.fillHeight + overhang) - zoneArea) * CONFIG.fill;
     dropQueue = [];
-    for (let area = 0; area < target; ) {
+    for (let area = 0; area < target;) {
       const template = templates[Math.floor(Math.random() * templates.length)];
       dropQueue.push(template);
       area += template.area * scale * scale;
@@ -194,7 +200,8 @@ function run(
     dropEvery = CONFIG.dropMs / dropQueue.length;
 
     const biggest = Math.max(...templates.map((t) => t.radius)) * scale;
-    const narrow = width / 2 + overhang - zoneSize.width / 2 < biggest * 2.5;
+    narrow = width / 2 + overhang - zoneSize.width / 2 < biggest * 2.5;
+    recycleElapsed = 0;
     const room = target / CONFIG.fill;
     const zoneTop = height / 2 - zoneSize.height / 2;
     const roomBelow = (width + 2 * overhang) * (height + overhang - zoneTop) - zoneArea;
@@ -203,11 +210,29 @@ function run(
   }
 
   // A glyph collides as its convex outline; `local` is where its drawing sits from the body's centre.
+  // Drops the next glyph above the screen, as the original does: never onto another one. If
+  // others are still falling in that column it goes just above them; if the pile there has
+  // reached the top, another column is tried. If none has room for a while, the rest are skipped.
+  let failedDrops = 0;
   function dropNext() {
-    const template = dropQueue.shift()!;
+    const template = dropQueue[0];
     const r = template.radius * scale;
-    const x = r * 0.6 + Math.random() * (width - r * 1.2);
-    const y = -r - 10;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const x = r * 0.6 + Math.random() * (width - r * 1.2);
+      const column = { min: { x: x - r, y: -height * 3 }, max: { x: x + r, y: r * 0.5 } };
+      const inColumn = Query.region(bodies(), column);
+      if (inColumn.some((body) => body.isSleeping || body.speed < 0.5)) continue;
+      const y = Math.min(-r - 10, ...inColumn.map((body) => body.bounds.min.y - r - 6));
+      if (y < -height * 2) continue;
+      dropQueue.shift();
+      failedDrops = 0;
+      place(template, x, y);
+      return;
+    }
+    if (++failedDrops > 40) dropQueue = [];
+  }
+
+  function place(template: Template, x: number, y: number) {
     const body = Bodies.fromVertices(
       x,
       y,
@@ -248,9 +273,9 @@ function run(
     zoneFit = null;
     planDrop();
     // Without motion the glyphs are shown already settled.
+    // (Each update drops glyphs in on schedule, as when it runs.)
     if (reducedMotion) {
-      while (dropQueue.length) dropNext();
-      for (let t = 0; t < 8000; t += 1000 / 60) Engine.update(engine, 1000 / 60);
+      for (let t = 0; t < CONFIG.dropMs + 8000; t += 1000 / 60) Engine.update(engine, 1000 / 60);
     }
   }
 
@@ -262,6 +287,17 @@ function run(
     if (dropQueue.length && (dropElapsed += ms) >= dropEvery) {
       dropElapsed = 0;
       dropNext();
+    }
+    // Once the first rain-in is over, the pile keeps renewing itself.
+    if (!dropQueue.length && !reducedMotion && (recycleElapsed += ms) >= CONFIG.recycleMs) {
+      recycleElapsed = 0;
+      recycle();
+    }
+    for (const glyph of glyphs) if (glyph.leaving !== undefined) glyph.leaving += ms;
+    const gone = glyphs.filter((g) => g.leaving! >= CONFIG.recycleFadeMs);
+    if (gone.length) {
+      Composite.remove(engine.world, gone.map((g) => g.body));
+      glyphs = glyphs.filter((g) => !gone.includes(g));
     }
     // A glyph falling through collides again once it's below the zone (or after a while, if it
     // stopped inside it, which pushes it out).
@@ -286,13 +322,33 @@ function run(
 
   /* ---------- drawing ---------- */
 
+  // A few glyphs from the bottom of the pile stop colliding, so they fall out of the screen as
+  // they fade, and the pile settles into the room they leave. As many new ones fall in on top
+  // (on a narrow screen, through the zone, to reach the bottom).
+  function recycle() {
+    const bottom = glyphs
+      .filter((g) => g.leaving === undefined && g.passing === undefined && g.body !== dragger.body && g.body.bounds.min.y < height)
+      .sort((a, b) => b.body.bounds.max.y - a.body.bounds.max.y)
+      .slice(0, CONFIG.recycleCount * 3);
+    const leaving = bottom.sort(() => Math.random() - 0.5).slice(0, CONFIG.recycleCount);
+    for (const glyph of leaving) {
+      glyph.leaving = 0;
+      glyph.body.collisionFilter.mask = 0;
+      glyph.body.frictionAir = 0.04;
+    }
+    wakeAll();
+    for (let i = 0; i < leaving.length; i++) dropQueue.push(templates[Math.floor(Math.random() * templates.length)]);
+    if (narrow) passThrough += leaving.length;
+  }
+
   // Render clears the canvas each frame; the glyphs are drawn on it here, as their real shapes.
   Events.on(render, "afterRender", () => {
     const ctx = render.context;
     ctx.fillStyle = "#000";
-    for (const { body, template, local } of glyphs) {
+    for (const { body, template, local, leaving } of glyphs) {
       if (body.position.y + template.radius * scale < 0) continue;
       ctx.save();
+      if (leaving !== undefined) ctx.globalAlpha = Math.max(0, 1 - leaving / CONFIG.recycleFadeMs);
       ctx.translate(body.position.x, body.position.y);
       ctx.rotate(body.angle);
       ctx.translate(local.x, local.y);
@@ -302,7 +358,7 @@ function run(
       ctx.restore();
     }
     // A hand over glyphs that can be picked up.
-    canvas.style.cursor = dragger.body ? "grabbing" : Query.point(bodies(), mouse.position).length ? "grab" : "";
+    canvas.style.cursor = dragger.body ? "grabbing" : Query.point(bodies(true), mouse.position).length ? "grab" : "";
   });
 
   /* ---------- dragging ---------- */
@@ -314,7 +370,8 @@ function run(
     constraint: { stiffness: CONFIG.dragStrength, damping: CONFIG.dragDamping, render: { visible: false } },
   });
   Composite.add(engine.world, dragger);
-  const bodies = () => glyphs.map((g) => g.body);
+  // `staying`: leaves out glyphs fading away (they can't be picked up).
+  const bodies = (staying = false) => glyphs.filter((g) => !staying || g.leaving === undefined).map((g) => g.body);
 
   // Matter.js takes over the wheel and every touch on the canvas, which would stop the page
   // scrolling to the footer. The wheel goes back to the page; a touch only grabs a glyph if it
